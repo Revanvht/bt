@@ -1,19 +1,19 @@
-const express = require('express');
 const { Client, LocalAuth } = require('whatsapp-web.js');
 const qrcode = require('qrcode-terminal');
 const fs = require('fs');
 const path = require('path');
+const express = require('express');
 const bodyParser = require('body-parser');
 
 const app = express();
 app.use(bodyParser.json());
-app.use(express.static('public'));
 
-// --- CONFIG KEAMANAN ADMIN ---
-const ADMIN_USER = 'admin';       
-const ADMIN_PASS = 'Ansel789!'; // Ganti password ini!
+// ==========================================
+// CONFIGURASI ADMIN (WAJIB DIISI)
+// ==========================================
+const ADMIN_NUMBER = '628xxxxxxxxxx'; // Ganti dengan nomor WA Anda (Format: 628xxx tanpa @c.us)
 
-// --- JSON DATABASE SYSTEM ---
+// --- DATABASE JSON ---
 const DB_PATH = './database_json';
 if (!fs.existsSync(DB_PATH)) fs.mkdirSync(DB_PATH);
 
@@ -21,128 +21,118 @@ const files = {
     users: path.join(DB_PATH, 'users.json'),
     api_configs: path.join(DB_PATH, 'api_configs.json'),
     products: path.join(DB_PATH, 'products.json'),
-    transactions: path.join(DB_PATH, 'transactions.json'),
     deposits: path.join(DB_PATH, 'deposits.json')
 };
 
-Object.values(files).forEach(file => {
-    if (!fs.existsSync(file)) fs.writeFileSync(file, JSON.stringify([]));
-});
-
 function readData(key) {
-    try { return JSON.parse(fs.readFileSync(files[key])); } catch (e) { return []; }
+    if (!fs.existsSync(files[key])) return [];
+    return JSON.parse(fs.readFileSync(files[key]));
 }
 
 function writeData(key, data) {
     fs.writeFileSync(files[key], JSON.stringify(data, null, 2));
 }
 
-// Middleware Autentikasi
-const auth = (req, res, next) => {
-    const authHeader = req.headers.authorization;
-    if (!authHeader) return res.status(401).json({ message: 'Auth Required' });
-    const credentials = Buffer.from(authHeader.split(' ')[1], 'base64').toString().split(':');
-    if (credentials[0] === ADMIN_USER && credentials[1] === ADMIN_PASS) next();
-    else res.status(401).json({ message: 'Invalid Credentials' });
-};
-
-// --- WHATSAPP BOT LOGIC ---
+// --- WHATSAPP BOT ---
 const client = new Client({
     authStrategy: new LocalAuth(),
     puppeteer: { 
         headless: true,
         executablePath: '/usr/bin/google-chrome-stable', 
-        args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] 
+        args: ['--no-sandbox', '--disable-setuid-sandbox'] 
     }
 });
 
-client.on('qr', (qr) => { qrcode.generate(qr, { small: true }); });
-client.on('ready', () => { console.log('WhatsApp Bot Ready!'); });
+client.on('qr', qr => qrcode.generate(qr, { small: true }));
+client.on('ready', () => console.log('Bot PPOB Terhubung!'));
 
 client.on('message', async (msg) => {
     const sender = msg.from.split('@')[0];
-    const text = msg.body.toLowerCase();
+    const body = msg.body;
+    const args = body.split('|');
+    const command = args[0].trim().toLowerCase();
+
+    // Fungsi Cek Admin
+    const isOwner = sender === ADMIN_NUMBER;
+
     let users = readData('users');
     let products = readData('products');
+    let configs = readData('api_configs');
     const user = users.find(u => u.whatsapp_number === sender);
 
-    if (text === '.daftar') {
-        if (user) return msg.reply('Sudah terdaftar.');
-        users.push({ id: Date.now(), whatsapp_number: sender, balance: 0, role: 'user' });
+    // ==========================================
+    // MENU USER UMUM
+    // ==========================================
+    if (command === '.daftar') {
+        if (user) return msg.reply('Anda sudah terdaftar.');
+        users.push({ id: Date.now(), whatsapp_number: sender, balance: 0 });
         writeData('users', users);
-        msg.reply('Berhasil daftar! Ketik .menu');
+        return msg.reply('Pendaftaran berhasil! Ketik .menu');
     }
 
-    if (text === '.menu' || text === '.saldo') {
-        if (!user) return msg.reply('Daftar dulu via .daftar');
-        msg.reply(`Saldo: Rp ${user.balance.toLocaleString()}\n\nMenu:\n.pulsa [nomor] [kode]\n.deposit [jumlah]\n.produk`);
+    if (command === '.menu') {
+        if (!user) return msg.reply('Silakan daftar dulu via .daftar');
+        let txt = `*MENU PPOB*\nSaldo: Rp ${user.balance.toLocaleString()}\n\n`;
+        txt += `1. .produk (Lihat List)\n2. .deposit [jumlah]\n3. .beli [nomor]|[kode]`;
+        if (isOwner) txt += `\n\n*ADMIN MENU:*\n- .addp (Tambah Produk)\n- .setppob (Config PPOB)\n- .setpay (Config Payment)`;
+        return msg.reply(txt);
     }
 
-    if (text.startsWith('.deposit ')) {
-        const amount = parseInt(text.split(' ')[1]);
-        if (amount < 10000) return msg.reply('Minimal Rp 10.000');
-        const configs = readData('api_configs');
-        const pay = configs.find(c => c.provider_name === 'sakurupiah');
-        if (!pay) return msg.reply('Gateway belum siap.');
+    // ==========================================
+    // MENU KHUSUS ADMIN (ONLY ADMIN)
+    // ==========================================
 
-        const refId = 'REF' + Date.now();
-        let deposits = readData('deposits');
-        deposits.push({ reference: refId, user_id: user.id, amount, status: 'pending', created_at: new Date() });
-        writeData('deposits', deposits);
-
-        msg.reply(`Bayar di sini: ${pay.base_url}/pay?m=${pay.api_key}&ref=${refId}&amt=${amount}`);
-    }
-
-    if (text === '.produk') {
-        let list = products.map(p => `${p.code}: ${p.name} (Rp ${p.price})`).join('\n');
-        msg.reply(list || 'Produk kosong.');
-    }
-});
-
-// --- API ROUTES ---
-app.get('/api/products', auth, (req, res) => res.json(readData('products')));
-app.get('/api/deposits', auth, (req, res) => res.json(readData('deposits')));
-
-app.post('/api/products', auth, (req, res) => {
-    let prods = readData('products');
-    const index = prods.findIndex(p => p.code === req.body.code.toUpperCase());
-    if (index > -1) prods[index] = req.body; else prods.push(req.body);
-    writeData('products', prods);
-    res.json({ message: 'Success' });
-});
-
-app.delete('/api/products/:code', auth, (req, res) => {
-    let prods = readData('products').filter(p => p.code !== req.params.code.toUpperCase());
-    writeData('products', prods);
-    res.json({ message: 'Deleted' });
-});
-
-app.post('/api/config/update', auth, (req, res) => {
-    let configs = readData('api_configs');
-    const index = configs.findIndex(c => c.provider_name === req.body.provider);
-    if (index > -1) configs[index] = req.body; else configs.push(req.body);
-    writeData('api_configs', configs);
-    res.json({ message: 'Config Updated' });
-});
-
-// Webhook SakuRupiah
-app.post('/webhook/sakurupiah', (req, res) => {
-    const { reference, status, amount } = req.body;
-    if (status === 'success') {
-        let deps = readData('deposits');
-        let users = readData('users');
-        const dIdx = deps.findIndex(d => d.reference === reference && d.status === 'pending');
-        if (dIdx > -1) {
-            const uIdx = users.findIndex(u => u.id === deps[dIdx].user_id);
-            deps[dIdx].status = 'success';
-            users[uIdx].balance += parseInt(amount);
-            writeData('deposits', deps);
-            writeData('users', users);
-            client.sendMessage(`${users[uIdx].whatsapp_number}@c.us`, `Deposit Berhasil! Saldo +Rp ${amount}`);
-        }
-    }
-    res.send('OK');
-});
-
-app.listen(3000, () => { console.log('Server running on port 3000'); client.initialize(); });
+    // 1. Tambah/Edit Produk via WA
+    // Format: .addp|SKU|Nama|Harga|Provider
+    if (command === '.addp') {
+        if (!isOwner) return msg.reply('❌ Akses Ditolak.');
+        if (args.length < 5) return msg.reply('Format: .addp|SKU|Nama|Harga|Provider');
         
+        const [_, sku, name, price, provider] = args;
+        const index = products.findIndex(p => p.code === sku.toUpperCase());
+        const dataProd = { code: sku.toUpperCase(), name, price: parseInt(price), provider, status: 'active' };
+
+        if (index > -1) products[index] = dataProd;
+        else products.push(dataProd);
+
+        writeData('products', products);
+        return msg.reply(`✅ Produk ${name} (${sku}) berhasil disimpan.`);
+    }
+
+    // 2. Setting API PPOB (Tokovoucher/Digiflazz)
+    // Format: .setppob|Provider|URL|Key|Secret
+    if (command === '.setppob') {
+        if (!isOwner) return msg.reply('❌ Akses Ditolak.');
+        if (args.length < 5) return msg.reply('Format: .setppob|tokovoucher|URL|Key|Secret');
+
+        const [_, prov, url, key, secret] = args;
+        const index = configs.findIndex(c => c.provider_name === prov.toLowerCase());
+        const dataCfg = { provider_name: prov.toLowerCase(), base_url: url, api_key: key, api_secret: secret };
+
+        if (index > -1) configs[index] = dataCfg;
+        else configs.push(dataCfg);
+
+        writeData('api_configs', configs);
+        return msg.reply(`✅ Konfigurasi ${prov} berhasil diperbarui.`);
+    }
+
+    // 3. Setting Payment Gateway (SakuRupiah)
+    // Format: .setpay|URL|MerchantID|SecretToken
+    if (command === '.setpay') {
+        if (!isOwner) return msg.reply('❌ Akses Ditolak.');
+        if (args.length < 4) return msg.reply('Format: .setpay|URL|MerchantID|SecretToken');
+
+        const [_, url, key, secret] = args;
+        const index = configs.findIndex(c => c.provider_name === 'sakurupiah');
+        const dataCfg = { provider_name: 'sakurupiah', base_url: url, api_key: key, api_secret: secret };
+
+        if (index > -1) configs[index] = dataCfg;
+        else configs.push(dataCfg);
+
+        writeData('api_configs', configs);
+        return msg.reply(`✅ Konfigurasi SakuRupiah berhasil diperbarui.`);
+    }
+});
+
+client.initialize();
+app.listen(3000, () => console.log('API Webhook berjalan di port 3000'));
