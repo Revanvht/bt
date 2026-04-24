@@ -11,9 +11,9 @@ const app = express();
 app.use(bodyParser.json());
 
 // ==========================================
-// 1. KONFIGURASI ADMIN & DATABASE
+// 1. KONFIGURASI UTAMA
 // ==========================================
-const ADMIN_NUMBER = '628xxx'; // GANTI dengan nomor WhatsApp Anda
+const ADMIN_NUMBER = '110762995499017'; // Nomor Admin Terupdate
 
 const DB_PATH = './database_json';
 if (!fs.existsSync(DB_PATH)) fs.mkdirSync(DB_PATH);
@@ -25,6 +25,7 @@ const files = {
     transactions: path.join(DB_PATH, 'transactions.json')
 };
 
+// Fungsi Helper Data
 function readData(key) {
     try {
         if (!fs.existsSync(files[key])) {
@@ -50,12 +51,12 @@ const client = new Client({
     puppeteer: { 
         headless: true,
         executablePath: '/usr/bin/google-chrome-stable', 
-        args: ['--no-sandbox', '--disable-setuid-sandbox'] 
+        args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] 
     }
 });
 
 client.on('qr', qr => qrcode.generate(qr, { small: true }));
-client.on('ready', () => console.log('✅ Bot PPOB Online!'));
+client.on('ready', () => console.log('✅ Bot PPOB Tokovoucher Online!'));
 
 // ==========================================
 // 3. LOGIKA PESAN MASUK
@@ -79,115 +80,144 @@ client.on('message', async (msg) => {
         if (user) return msg.reply('❌ Anda sudah terdaftar.');
         users.push({ id: Date.now(), whatsapp_number: sender, balance: 0 });
         writeData('users', users);
-        return msg.reply('✅ Berhasil daftar! Ketik *.menu*');
+        return msg.reply('✅ Berhasil daftar! Ketik *.menu* untuk mulai.');
     }
 
-    // Proteksi User
+    // Proteksi Akses User
     if (!user && !isOwner && command.startsWith('.')) {
         return msg.reply('⚠️ Silakan ketik *.daftar* terlebih dahulu.');
     }
 
-    // --- MENU UTAMA & SELECTION ---
-    if (command === '.menu' || command === '.p') {
-        let m = `*MENU UTAMA PPOB* 👋\nSaldo: Rp ${user.balance.toLocaleString()}\n\n`;
-        m += `1️⃣ *PULSA*\n2️⃣ *DATA*\n3️⃣ *TOPUP GAME*\n4️⃣ *CEK SALDO & DEPOSIT*\n\n`;
-        m += `Ketik angka pilihan atau *.produk* untuk list lengkap.`;
-        return msg.reply(m);
+    // --- MENU & SELECTION ---
+    if (command === '.menu' || command === '.p' || command === '.produk') {
+        if (command === '.menu') {
+            let m = `*MENU UTAMA PPOB* 👋\nSaldo: Rp ${user.balance.toLocaleString()}\n\n`;
+            m += `1️⃣ *PULSA*\n2️⃣ *DATA*\n3️⃣ *GAME*\n4️⃣ *INFO AKUN*\n\n`;
+            m += `Ketik angka pilihan atau *.produk* untuk list lengkap.`;
+            return msg.reply(m);
+        }
+        
+        if (command === '.produk' || command === '.p') {
+            if (products.length === 0) return msg.reply('Belum ada produk.');
+            let txt = `*DAFTAR HARGA:*\n` + products.map(x => `• ${x.code} - ${x.name} (Rp ${x.price})`).join('\n');
+            return msg.reply(txt);
+        }
     }
 
+    // Sub-Menu Kategori
     if (command === '1') {
         const p = products.filter(x => x.name.toLowerCase().includes('pulsa'));
+        if (p.length === 0) return msg.reply('Produk Pulsa Kosong.');
         let txt = `*LIST PULSA:*\n` + p.map(x => `- ${x.code}: ${x.name} (Rp ${x.price})`).join('\n');
         return msg.reply(txt + `\n\nCara beli: *.beli nomor|kode*`);
     }
 
-    if (command === '.produk') {
-        if (products.length === 0) return msg.reply('Belum ada produk.');
-        let txt = `*DAFTAR HARGA:*\n` + products.map(x => `• ${x.code} - ${x.name} (Rp ${x.price})`).join('\n');
-        return msg.reply(txt);
+    if (command === '4') {
+        return msg.reply(`*INFO AKUN*\n\nNomor: ${sender}\nSaldo: Rp ${user.balance.toLocaleString()}\nStatus: ${isOwner ? 'Admin' : 'Member'}`);
     }
 
-    // --- LOGIKA PEMBELIAN (PPOB) ---
+    // ==========================================
+    // 4. LOGIKA PEMBELIAN (TOKOVOUCHER API)
+    // ==========================================
     if (command === '.beli') {
-        if (args.length < 3) return msg.reply('❌ Format: .beli nomor|kode');
+        if (args.length < 3) return msg.reply('❌ Format: .beli nomor|kode\nContoh: .beli 08123|S10');
+        
         const target = args[1].trim();
         const code = args[2].trim().toUpperCase();
+        const serverId = args[3] ? args[3].trim() : "";
 
         const prod = products.find(p => p.code === code);
-        if (!prod) return msg.reply('❌ Kode produk salah.');
+        if (!prod) return msg.reply('❌ Kode produk salah atau tidak terdaftar.');
 
-        // CEK SALDO
         if (user.balance < prod.price) {
-            return msg.reply(`❌ *SALDO TIDAK CUKUP!*\nHarga: Rp ${prod.price.toLocaleString()}\nSaldo Anda: Rp ${user.balance.toLocaleString()}`);
+            return msg.reply(`❌ *SALDO TIDAK CUKUP!*\nHarga: Rp ${prod.price.toLocaleString()}\nSaldo: Rp ${user.balance.toLocaleString()}`);
         }
 
-        const api = configs.find(c => c.provider_name === prod.provider.toLowerCase());
-        if (!api) return msg.reply('❌ API Provider belum diset Admin.');
+        const api = configs.find(c => c.provider_name === 'tokovoucher');
+        if (!api) return msg.reply('❌ API Tokovoucher belum diset Admin via .setppob');
 
         msg.reply(`⏳ Memproses *${prod.name}* ke *${target}*...`);
 
         try {
             const refId = 'TRX' + Date.now();
             
-            // --- EKSEKUSI API (CONTOH) ---
-            // const res = await axios.post(api.base_url, { ... });
-            // const status = res.data.status; // sukses, pending, atau gagal
-            
-            const status = 'sukses'; // Simulasi respon
-            const sn = 'SN-' + Math.floor(Math.random() * 100000000);
+            // Signature sesuai dokumentasi: md5(MEMBER_CODE:SECRET:REF_ID)
+            const signature = crypto.createHash('md5')
+                .update(`${api.api_key}:${api.api_secret}:${refId}`)
+                .digest('hex');
 
-            if (status === 'sukses') {
+            const response = await axios.post('https://api.tokovoucher.net/v1/transaksi', {
+                ref_id: refId,
+                produk: code,
+                tujuan: target,
+                server_id: serverId,
+                member_code: api.api_key,
+                signature: signature
+            });
+
+            const result = response.data;
+
+            // Logika Status Berdasarkan Respon Tokovoucher
+            if (result.status === 'success' || result.status === 1) {
                 const uIdx = users.findIndex(u => u.whatsapp_number === sender);
                 users[uIdx].balance -= prod.price;
                 writeData('users', users);
 
-                trxs.push({ id: refId, user: sender, target, prod: prod.name, status: 'SUKSES', sn });
+                trxs.push({ id: refId, user: sender, target, prod: prod.name, status: 'SUKSES', sn: result.sn || '-' });
                 writeData('transactions', trxs);
 
-                return msg.reply(`✅ *TRANSAKSI BERHASIL*\n\nID: ${refId}\nItem: ${prod.name}\nTujuan: ${target}\nSN: ${sn}\nSisa Saldo: Rp ${users[uIdx].balance.toLocaleString()}`);
+                return msg.reply(`✅ *TRANSAKSI BERHASIL*\n\nID: ${refId}\nItem: ${prod.name}\nTujuan: ${target}\nSN: ${result.sn || '-'}\nSisa Saldo: Rp ${users[uIdx].balance.toLocaleString()}`);
 
-            } else if (status === 'pending') {
+            } else if (result.status === 'pending') {
                 const uIdx = users.findIndex(u => u.whatsapp_number === sender);
                 users[uIdx].balance -= prod.price;
                 writeData('users', users);
 
-                return msg.reply(`⏳ *TRANSAKSI PENDING*\nSaldo terpotong, pesanan sedang diproses. Cek SN secara berkala.\nID: ${refId}`);
+                return msg.reply(`⏳ *TRANSAKSI PENDING*\nPesanan diproses. Saldo terpotong.\nID: ${refId}`);
 
             } else {
-                return msg.reply(`❌ *TRANSAKSI GAGAL*\nSaldo tidak terpotong. Silakan coba beberapa saat lagi.`);
+                return msg.reply(`❌ *TRANSAKSI GAGAL*\nKet: ${result.message || 'Ditolak provider'}\nSaldo tetap aman.`);
             }
         } catch (err) {
-            return msg.reply('❌ Terjadi kesalahan koneksi ke Provider.');
+            console.error("Error API:", err.message);
+            return msg.reply('❌ Gagal menghubungi server Tokovoucher.');
         }
     }
 
-    // --- FITUR ADMIN ---
+    // ==========================================
+    // 5. FITUR ADMIN (OWNER ONLY)
+    // ==========================================
     if (isOwner) {
+        // .addp|KODE|NAMA|HARGA|PROVIDER
         if (command === '.addp') {
+            if (args.length < 5) return msg.reply('Format: .addp|KODE|NAMA|HARGA|PROVIDER');
             const [_, sku, name, price, prov] = args;
             const idx = products.findIndex(p => p.code === sku.toUpperCase());
             const data = { code: sku.toUpperCase(), name, price: parseInt(price), provider: prov.toLowerCase() };
             if (idx > -1) products[idx] = data; else products.push(data);
             writeData('products', products);
-            return msg.reply(`✅ Produk ${sku} disimpan.`);
+            return msg.reply(`✅ Produk ${sku} berhasil disimpan.`);
         }
 
+        // .setppob|tokovoucher|URL|MEMBER_CODE|SECRET_API
         if (command === '.setppob') {
+            if (args.length < 5) return msg.reply('Format: .setppob|tokovoucher|URL|MEMBER_CODE|SECRET');
             const [_, prov, url, key, secret] = args;
             const idx = configs.findIndex(c => c.provider_name === prov.toLowerCase());
             const data = { provider_name: prov.toLowerCase(), base_url: url, api_key: key, api_secret: secret };
             if (idx > -1) configs[idx] = data; else configs.push(data);
             writeData('api_configs', configs);
-            return msg.reply(`✅ API ${prov} aktif.`);
+            return msg.reply(`✅ Config API ${prov} diperbarui.`);
         }
-        
+
+        // .tambahsaldo|NOMORWA|JUMLAH
         if (command === '.tambahsaldo') {
             const [_, targetWa, jumlah] = args;
             const uIdx = users.findIndex(u => u.whatsapp_number === targetWa);
-            if (uIdx === -1) return msg.reply('User tidak ditemukan.');
+            if (uIdx === -1) return msg.reply('❌ User tidak ditemukan.');
             users[uIdx].balance += parseInt(jumlah);
             writeData('users', users);
-            return msg.reply(`✅ Saldo ${targetWa} bertambah Rp ${jumlah}.`);
+            return msg.reply(`✅ Saldo ${targetWa} bertambah Rp ${parseInt(jumlah).toLocaleString()}.`);
         }
     }
 });
